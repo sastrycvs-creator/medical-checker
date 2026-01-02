@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Medical Research Question Checker</title>
+
+  <!-- React -->
+  <script src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+
+  <!-- Pyodide -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.25.0/full/pyodide.js"></script>
+
+  <!-- Babel -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    body { font-family: Arial, sans-serif; padding: 30px; max-width: 750px; }
+    input[type='text'] { width: 100%; padding: 12px; font-size: 18px; margin-bottom: 10px; }
+    button { margin-top: 10px; padding: 15px 20px; font-size: 18px; border-radius: 8px; }
+    .supported, .languages { background: #f5f5f5; padding: 15px; border-radius: 6px; margin-bottom: 25px; }
+    .slider-container { margin: 20px 0; }
+    .mic { margin-left: 10px; }
+    .listening { color: red; font-weight: bold; margin-left: 10px; }
+    .answer { margin-top: 10px; font-style: italic; color: darkgreen; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useRef } = React;
+
+const LANGUAGES = {
+  "en": { label: "English", speech: "en-US" },
+  "es": { label: "Spanish", speech: "es-ES" },
+  "fr": { label: "French", speech: "fr-FR" },
+  "de": { label: "German", speech: "de-DE" },
+  "pt": { label: "Portuguese", speech: "pt-PT" },
+  "hi": { label: "Hindi", speech: "hi-IN" }
+};
+
+const ANSWERS = {
+  "what countries have you done medical research in": "72",
+  "what diseases have you done medical research in": "Cancer, neuroscience, ophthalmology",
+  "what companies have you done medical research with": "All top 20 biopharma companies"
+};
+
+function App() {
+  const [question, setQuestion] = useState("");
+  const [confidence, setConfidence] = useState(0.85);
+  const [result, setResult] = useState(null);
+  const [answer, setAnswer] = useState("");
+  const [pyodide, setPyodide] = useState(null);
+  const [language, setLanguage] = useState("en");
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef(null);
+
+  useEffect(() => {
+    loadPyodide().then(setPyodide);
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const recognition = new SpeechRecognition();
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.onstart = () => setListening(true);
+      recognition.onend = () => setListening(false);
+      recognition.onerror = () => setListening(false);
+      recognition.onresult = (event) => setQuestion(event.results[0][0].transcript);
+      recognitionRef.current = recognition;
+    }
+  }, []);
+
+  useEffect(() => { if (recognitionRef.current) recognitionRef.current.lang = LANGUAGES[language].speech; }, [language]);
+
+  function startVoiceInput() {
+    if (recognitionRef.current) {
+      try { recognitionRef.current.start(); } catch (e) { console.warn("Speech recognition error:", e); }
+    } else alert("Voice input not supported in this browser.");
+  }
+
+  async function translateToEnglish(text) {
+    if (language === "en") return text;
+    try {
+      const response = await fetch("https://libretranslate.de/translate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ q: text, source: language, target: "en", format: "text" })
+      });
+      const data = await response.json();
+      return data.translatedText;
+    } catch (e) { console.error("Translation failed", e); return text; }
+  }
+
+  async function checkQuestion() {
+    if (!pyodide) { setResult("Loading Python..."); setAnswer(""); return; }
+    setResult("Translating…"); setAnswer("");
+    const translated = await translateToEnglish(question);
+    const pythonCode = `
+from difflib import get_close_matches
+allowed_questions = [
+  "what countries have you done medical research in",
+  "what diseases have you done medical research in",
+  "what companies have you done medical research with",
+]
+matches = get_close_matches("${translated.toLowerCase()}", allowed_questions, n=1, cutoff=${confidence})
+matches[0] if matches else None
+    `;
+    const match = pyodide.runPython(pythonCode);
+    setResult(match);
+    setAnswer(match && ANSWERS[match] ? ANSWERS[match] : "");
+  }
+
+  return (
+    <>
+      <h2>Medical Research Question Checker</h2>
+      <div className="languages">
+        <strong>Select Language:</strong><br />
+        {Object.entries(LANGUAGES).map(([code, { label }]) => (
+          <label key={code} style={{ marginRight: "15px" }}>
+            <input type="radio" name="language" value={code} checked={language===code} onChange={()=>setLanguage(code)} /> {label}
+          </label>
+        ))}
+      </div>
+      <div className="supported">
+        <strong>Supported Questions (matched in English):</strong>
+        <ul>
+          <li>What countries have you done medical research in?</li>
+          <li>What diseases have you done medical research in?</li>
+          <li>What companies have you done medical research with?</li>
+        </ul>
+        <small>Questions can be typed or spoken in the selected language.</small>
+      </div>
+      <input type="text" placeholder="Enter or speak a question…" value={question} onChange={e=>setQuestion(e.target.value)} />
+      <button className="mic" onClick={startVoiceInput} onTouchStart={startVoiceInput}>🎙️ Speak</button>
+      {listening && <span className="listening">Listening…</span>}
+      <div className="slider-container">
+        <label>Confidence threshold: <strong>{Math.round(confidence*100)}%</strong></label>
+        <input type="range" min="0.7" max="0.95" step="0.01" value={confidence} onChange={e=>setConfidence(Number(e.target.value))} />
+      </div>
+      <button onClick={checkQuestion}>Check</button>
+      <div style={{marginTop:"20px", fontWeight:"bold"}}>
+        {result && (result==="Translating…" ? "🌐 Translating…" : result ? `✅ Match found: "${result}"` : `❌ No match at ${Math.round(confidence*100)}% confidence`)}
+      </div>
+      {answer && <div className="answer">Answer: {answer}</div>}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
